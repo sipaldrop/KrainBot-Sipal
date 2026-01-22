@@ -52,7 +52,7 @@
    ```json
    [
      {
-       "privateKey": "0xYOUR_PRIVATE_KEY",
+       "cookie": "__Secure-next-auth.session-token=eyxxxxxxxxxxx",
        "proxy": "http://user:pass@ip:port"
      }
    ]
