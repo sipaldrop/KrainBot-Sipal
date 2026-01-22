@@ -1,0 +1,6 @@
+[
+    {
+        "cookie": "__Secure-next-auth.session-token=eyxxxxxxxxxxx",
+        "proxy": "http://user:pass@host:port (optional)"
+    }
+]

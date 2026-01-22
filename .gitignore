@@ -1,0 +1,14 @@
+node_modules/
+.env
+accounts.json
+wallet.json
+tokens.json
+database.json
+
+session/
+*.log
+page_dump.txt
+debug_*.html
+*.har
+cookies_*.txt
+cookies.txt

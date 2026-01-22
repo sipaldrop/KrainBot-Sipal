@@ -1,0 +1,26 @@
+{
+  "name": "sipal-krain-bot",
+  "version": "1.0.0",
+  "description": "Sipal Airdrop Community Bot",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "author": "Sipal Airdrop",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sipaldrop/KrainBot-Sipal.git"
+  },
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "cli-table3": "^0.6.3",
+    "ethers": "^6.13.5",
+    "fs": "^0.0.1-security",
+    "https-proxy-agent": "^7.0.6",
+    "puppeteer": "^24.1.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2"
+  }
+}

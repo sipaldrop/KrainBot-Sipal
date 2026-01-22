@@ -1,0 +1,21 @@
+{
+    "baseUrl": "https://app.krain.ai/api",
+    "endpoints": {
+        "csrf": "/auth/csrf",
+        "nonce": "/auth/nonce",
+        "signin": "/auth/signin/credentials",
+        "session": "/auth/session",
+        "checkin": "/checkin",
+        "tasks": "/tasks",
+        "user": "/user"
+    },
+    "taskDelay": {
+        "min": 3000,
+        "max": 6000
+    },
+    "cycleDelay": {
+        "min": 120,
+        "max": 300
+    },
+    "maxRetries": 3
+}
