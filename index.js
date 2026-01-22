@@ -170,7 +170,7 @@ async function getTotalPoints(page) {
 }
 
 // INTERACTION LOGIC
-async function interactWithApp(page, browser, visitedApps, idx) {
+async function interactWithApp(page, browser, visitedApps, idx, forcedNeeds = {}) {
     // log(idx, `📱 Interacting...`, 'INFO');
     const actionsPerformed = [];
 
@@ -610,7 +610,7 @@ async function main() {
               \\  \\
              |  |  |
              |  |  |
-              \   /
+              \\   /
                \\ /
     `));
     console.log(chalk.bold.cyan('    ======SIPAL AIRDROP======'));
