@@ -81,7 +81,15 @@ function saveDatabase(data) {
 }
 
 function getAccountId(account) {
-    return account.cookie ? account.cookie.substring(0, 30) : 'unknown';
+    // Use a simple hash of the FULL cookie to ensure unique IDs per account
+    if (!account.cookie) return 'unknown';
+    let hash = 0;
+    for (let i = 0; i < account.cookie.length; i++) {
+        const char = account.cookie.charCodeAt(i);
+        hash = ((hash << 5) - hash) + char;
+        hash = hash & hash; // Convert to 32-bit integer
+    }
+    return `acc_${Math.abs(hash).toString(16)}`;
 }
 
 // Scheduler & Countdown
@@ -616,7 +624,7 @@ async function main() {
     console.log(chalk.bold.cyan('    ======SIPAL AIRDROP======'));
     console.log(chalk.bold.cyan('  =====SIPAL KRAIN BOT V1.0====='));
 
-    const TARGET_HOUR = 7;
+    const TARGET_HOUR = 11;
     const TARGET_MINUTE = 30;
 
     while (true) {
