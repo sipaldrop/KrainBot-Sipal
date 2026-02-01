@@ -53,6 +53,41 @@ async function smartWaitFor(page, selector, timeout = 5000) {
     }
 }
 
+// Close Extra Tabs (Smart Tab Cleanup)
+async function closeExtraTabs(browser, mainPage, idx = null) {
+    try {
+        const pages = await browser.pages();
+        if (pages.length > 1) {
+            const mainTarget = mainPage.target()._targetId;
+            let closedCount = 0;
+
+            for (const p of pages) {
+                try {
+                    const targetId = p.target()._targetId;
+                    // Skip the main page and about:blank (default first tab)
+                    if (targetId !== mainTarget && p.url() !== 'about:blank') {
+                        await p.close();
+                        closedCount++;
+                    }
+                } catch (e) {
+                    // Tab might already be closed, ignore
+                }
+            }
+
+            if (closedCount > 0) {
+                if (idx !== null) log(idx, `🧹 Cleaned up ${closedCount} stuck tab(s)`, 'WARN');
+            }
+
+            // Ensure main page is focused
+            try {
+                await mainPage.bringToFront();
+            } catch (e) { }
+        }
+    } catch (e) {
+        // Browser might be closing, ignore
+    }
+}
+
 // DB Utils
 const DB_FILE = 'database.json';
 
@@ -111,7 +146,7 @@ function formatTime(ms) {
 
 async function displayCountdown(targetTime) {
     console.log('\n' + chalk.bold.cyan('================================================================================'));
-    console.log(chalk.bold.cyan(`                          🤖 SIPAL KRAIN BOT V1.0 🤖`));
+    console.log(chalk.bold.cyan(`                          🤖 SIPAL KRAIN BOT V2.0 🤖`));
     console.log(chalk.bold.cyan('================================================================================'));
 
     console.log(`\n⏰ Next cycle: ${targetTime.toLocaleString()}`);
@@ -199,7 +234,7 @@ async function interactWithApp(page, browser, visitedApps, idx, forcedNeeds = {}
         });
 
         if (link.asElement()) {
-            // Robust Tab Handling
+            // Robust Tab Handling with Timeout Protection
             try {
                 const pagesBefore = await browser.pages(); // Snapshot before click
                 await link.click();
@@ -209,9 +244,19 @@ async function interactWithApp(page, browser, visitedApps, idx, forcedNeeds = {}
                 const newPage = pagesAfter.find(p => !pagesBefore.map(pb => pb.target()._targetId).includes(p.target()._targetId));
 
                 if (newPage) {
-                    await sleep(2000, 4000); // Simulate viewing
-                    await newPage.close();
-                    log(idx, 'Website Visited (Tab detected & closed)', 'SUCCESS');
+                    // Wait with timeout protection to prevent infinite hang
+                    await Promise.race([
+                        sleep(3000, 5000), // Simulate viewing
+                        new Promise(resolve => setTimeout(resolve, 8000)) // Max wait 8s
+                    ]);
+
+                    try {
+                        await newPage.close();
+                        log(idx, 'Website Visited (Tab detected & closed)', 'SUCCESS');
+                    } catch (closeErr) {
+                        log(idx, 'Tab close failed, forcing cleanup...', 'WARN');
+                    }
+
                     websiteFound = true;
                     actionsPerformed.push('website');
 
@@ -227,6 +272,9 @@ async function interactWithApp(page, browser, visitedApps, idx, forcedNeeds = {}
                 }
             } catch (e) {
                 log(idx, `Website Tab Error: ${e.message}`, 'ERROR');
+            } finally {
+                // ALWAYS clean up any lingering tabs after website visit attempt
+                await closeExtraTabs(browser, page, idx);
             }
         }
         await page.evaluate(() => window.scrollBy(0, 300));
@@ -252,20 +300,26 @@ async function interactWithApp(page, browser, visitedApps, idx, forcedNeeds = {}
         }
     } catch (e) { }
 
-    // 3. Review
-    log(idx, 'Check Review Status...', 'CYAN');
-    // Incremental Scroll to find Review Section
-    let fiveStarBtn = null;
-    for (let i = 0; i < 8; i++) {
-        fiveStarBtn = await page.evaluate(() => document.querySelector('button[aria-label="Rate 5 stars"]'));
-        if (fiveStarBtn) break;
+    // 3. Review (NEW FORM VERSION V2.0)
+    log(idx, '📝 Starting Review Process...', 'CYAN');
 
-        await page.evaluate(() => window.scrollBy(0, 500));
-        await sleep(800);
+    // Scroll to find "Write a Review" button
+    let writeReviewBtn = null;
+    for (let i = 0; i < 15; i++) {
+        writeReviewBtn = await page.evaluate(() => {
+            const btns = Array.from(document.querySelectorAll('button, a[role="button"]'));
+            return btns.find(b => {
+                const txt = b.innerText.toLowerCase();
+                return txt.includes('write a review') || txt.includes('leave a review') || txt.includes('add review');
+            }) ? true : false;
+        });
+        if (writeReviewBtn) break;
+        await page.evaluate(() => window.scrollBy(0, 300));
+        await sleep(500);
     }
 
     // Fallback: One big scroll if still not found
-    if (!fiveStarBtn) {
+    if (!writeReviewBtn) {
         await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
         await sleep(2000);
     }
@@ -273,46 +327,338 @@ async function interactWithApp(page, browser, visitedApps, idx, forcedNeeds = {}
     await handleCookiePopup(page);
 
     try {
-        // Try clicking stars
-        const rated = await page.evaluate(() => {
-            const btn = document.querySelector('button[aria-label="Rate 5 stars"]');
+        // Click "Write a Review" button
+        const clicked = await page.evaluate(() => {
+            const btns = Array.from(document.querySelectorAll('button, a[role="button"]'));
+            const btn = btns.find(b => {
+                const txt = b.innerText.toLowerCase();
+                return txt.includes('write a review') || txt.includes('leave a review') || txt.includes('add review');
+            });
             if (btn) { btn.click(); return true; }
             return false;
         });
 
-        if (rated) {
-            // Wait for textarea. If it doesn't appear, it means ALREADY REVIEWED.
-            try {
-                const textArea = await smartWaitFor(page, 'textarea', 4000);
-                if (!textArea) throw new Error('Textarea not found');
+        if (clicked) {
+            log(idx, '✅ Clicked "Write a Review" button', 'SUCCESS');
+            await sleep(3500);
 
-                let reviews = [];
-                try {
-                    if (fs.existsSync('reviews.json')) reviews = JSON.parse(fs.readFileSync('reviews.json', 'utf8'));
-                } catch (e) { }
-                if (reviews.length === 0) reviews = ["Great app!", "Amazing utility.", "Love the UI works well.", "Very useful dApp."];
-                const text = reviews[Math.floor(Math.random() * reviews.length)];
+            // Wait for review form modal to appear
+            await smartWaitFor(page, 'div[role="dialog"], div[class*="modal"]', 8000);
+            await sleep(1000);
 
-                await page.type('textarea', text, { delay: 50 });
-                await sleep(1000);
+            // Helper function to click option by text (more robust)
+            const clickOptionByText = async (text, partialMatch = false) => {
+                return await page.evaluate((searchText, partial) => {
+                    const isInteractive = (el) => {
+                        const style = window.getComputedStyle(el);
+                        return el.tagName === 'BUTTON' ||
+                            el.tagName === 'A' ||
+                            el.getAttribute('role') === 'button' ||
+                            el.onclick != null ||
+                            style.cursor === 'pointer' ||
+                            el.classList.contains('cursor-pointer');
+                    };
 
-                const submitBtn = await page.evaluateHandle(() => Array.from(document.querySelectorAll('button')).find(b => b.innerText.match(/submit|post/i)));
-                if (submitBtn.asElement()) {
-                    await submitBtn.click();
-                    await sleep(2000);
-                    log(idx, 'Review Submitted', 'SUCCESS');
-                    actionsPerformed.push('review');
+                    const allElements = Array.from(document.querySelectorAll('button, div, span, label, li, a'));
+
+                    // Filter for matches first
+                    const matches = allElements.filter(e => {
+                        // Ignore hidden
+                        if (e.offsetParent === null) return false;
+
+                        const txt = e.innerText.trim();
+                        if (!txt) return false;
+
+                        if (partial) return txt.toLowerCase().includes(searchText.toLowerCase());
+                        return txt === searchText;
+                    });
+
+                    // Prioritize interactive elements
+                    const interactiveMatch = matches.find(e => isInteractive(e));
+
+                    const target = interactiveMatch || matches[0];
+
+                    if (target) {
+                        target.click();
+                        // Also try clicking parent if target looks like just a text span inside a button
+                        if (!isInteractive(target) && target.parentElement && isInteractive(target.parentElement)) {
+                            target.parentElement.click();
+                        }
+                        return true;
+                    }
+                    return false;
+                }, text, partialMatch);
+            };
+
+            // Helper function to scroll modal
+            const scrollModal = async (amount = 300) => {
+                await page.evaluate((scrollAmount) => {
+                    const modal = document.querySelector('div[role="dialog"]') ||
+                        document.querySelector('div[class*="modal"]') ||
+                        document.querySelector('div[class*="overflow-y-auto"]');
+                    if (modal) modal.scrollTop += scrollAmount;
+                }, amount);
+                await sleep(300);
+            };
+
+            // 1. Click 5 stars rating (Robust SVG Detection)
+            log(idx, '⭐ Setting 5-star rating...', 'INFO');
+            const rated = await page.evaluate(async () => {
+                const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+                // Strategy A: Find star SVGs by common paths or classes
+                const findStars = () => {
+                    return Array.from(document.querySelectorAll('svg, path')).filter(el => {
+                        const html = el.outerHTML.toLowerCase();
+                        return (html.includes('star') ||
+                            html.includes('rate') ||
+                            (el.getAttribute('d') && el.getAttribute('d').startsWith('M12'))) &&
+                            // Ensure it's not a tiny icon or hidden
+                            el.getBoundingClientRect().width > 10;
+                    }).filter(el => {
+                        // Ensure it's clickable or inside a button
+                        return el.closest('button') || el.closest('div[role="button"]') || el.onclick || (el.parentElement && el.parentElement.onclick);
+                    });
+                };
+
+                let stars = findStars();
+
+                // Filter to get the main rating stars (usually 5 of them in a row)
+                if (stars.length < 5) {
+                    // Fallback: search for buttons with aria-label containing "star"
+                    const buttons = Array.from(document.querySelectorAll('button[aria-label*="star"], button[aria-label*="Star"]'));
+                    if (buttons.length >= 5) {
+                        buttons[4].click();
+                        return true;
+                    }
+                } else {
+                    // Sort by position to ensure left-to-right order (x-coordinate)
+                    // Group by Y coordinate (roughly) to ensuring we are getting stars on the same line
+                    const starsWithRect = stars.map(s => {
+                        const r = s.getBoundingClientRect();
+                        return { el: s, x: r.x, y: r.y };
+                    });
+
+                    if (starsWithRect.length >= 5) {
+                        // Sort by X
+                        starsWithRect.sort((a, b) => a.x - b.x);
+
+                        const target = starsWithRect[4].el; // Click the 5th one found
+
+                        // Try clicking the element or its parent
+                        const clickable = target.closest('button') || target.parentElement;
+                        if (clickable) {
+                            clickable.click();
+                            return true;
+                        }
+
+                        // Direct click event
+                        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                        return true;
+                    }
                 }
-            } catch (e) {
-                // Selector timeout -> likely already reviewed
-                log(idx, 'Textarea did not appear. App likely ALREADY REVIEWED.', 'WARN');
-                return 'ALREADY_REVIEWED';
+
+                return false;
+            });
+
+            if (rated) log(idx, '✅ Rated 5 stars', 'SUCCESS');
+            else log(idx, '⚠️ Could not reliably click 5th star, trying fallback...', 'WARN');
+            await sleep(800);
+
+            // 2. Select App Category (Random 1 of 8)
+            log(idx, '📂 Selecting App Category...', 'INFO');
+            await scrollModal(150);
+
+            // Try to open dropdown first if needed
+            await page.evaluate(() => {
+                const triggers = Array.from(document.querySelectorAll('button, div[role="button"], div[class*="select"]'));
+                const placeholder = triggers.find(t => {
+                    const txt = t.innerText.toLowerCase();
+                    return txt.includes('select category') || txt.includes('choose category') || txt === 'category';
+                });
+                if (placeholder) placeholder.click();
+            });
+            await sleep(500);
+
+            const categories = ['DeFi', 'Trading', 'NFT', 'Gaming', 'AI Agent', 'Social', 'Infrastructure', 'Other'];
+            const selectedCategory = categories[Math.floor(Math.random() * categories.length)];
+            const catClicked = await clickOptionByText(selectedCategory);
+
+            if (catClicked) {
+                log(idx, `✅ Selected Category: ${selectedCategory}`, 'SUCCESS');
+            } else {
+                log(idx, `⚠️ Category "${selectedCategory}" not found. Trying fallback options...`, 'WARN');
+                // Fallback: click any likely category option
+                const fallbackClicked = await page.evaluate(() => {
+                    const options = Array.from(document.querySelectorAll('li, div[role="option"]'));
+                    if (options.length > 0) {
+                        const randomOption = options[Math.floor(Math.random() * options.length)];
+                        randomOption.click();
+                        return randomOption.innerText;
+                    }
+                    return false;
+                });
+                if (fallbackClicked) log(idx, `✅ Selected Category (Fallback): ${fallbackClicked}`, 'SUCCESS');
             }
+            await sleep(500);
+
+            // 3. Select Primary Blockchain (Random 1 of 8)
+            log(idx, '⛓️ Selecting Primary Blockchain...', 'INFO');
+            await scrollModal(150);
+            const blockchains = ['Ethereum', 'Solana', 'Base', 'Arbitrum', 'BSC', 'Polygon', 'Hyperliquid', 'Other'];
+            const selectedChain = blockchains[Math.floor(Math.random() * blockchains.length)];
+            const chainClicked = await clickOptionByText(selectedChain);
+            if (chainClicked) log(idx, `✅ Selected Blockchain: ${selectedChain}`, 'SUCCESS');
+            else log(idx, `⚠️ Blockchain "${selectedChain}" not found`, 'WARN');
+            await sleep(500);
+
+            // 4. Select Token (Yes/No Random)
+            log(idx, '🪙 Selecting Token option...', 'INFO');
+            await scrollModal(150);
+            const hasToken = Math.random() > 0.5;
+            const tokenText = hasToken ? 'Yes, it has a token' : 'No token';
+            // Note: pass true for partial match if needed, but exact is better for "No token" vs "Token"
+            const tokenClicked = await clickOptionByText(tokenText, true);
+            if (tokenClicked) log(idx, `✅ Token: ${hasToken ? 'Yes' : 'No'}`, 'SUCCESS');
+            else log(idx, '⚠️ Token option not found', 'WARN');
+            await sleep(500);
+
+            // 5. Select Strengths (Random 2-3 of 8)
+            log(idx, '💪 Selecting Strengths...', 'INFO');
+            await scrollModal(150);
+            const strengthsPossible = ['Low fees', 'Fast', 'Good UX', 'Active community', 'Good docs', 'Secure', 'Innovative', 'Beginner friendly'];
+            // Shuffle and pick 2 or 3
+            const shuffledStrengths = strengthsPossible.sort(() => 0.5 - Math.random());
+            const numStrengths = Math.floor(Math.random() * 2) + 2; // 2 or 3
+            const selectedStrengths = shuffledStrengths.slice(0, numStrengths);
+
+            for (const s of selectedStrengths) {
+                await clickOptionByText(s, true); // Partial true to match "Fast transactions" if label differs slightly
+                await sleep(200);
+            }
+            log(idx, `✅ Selected ${numStrengths} Strengths`, 'SUCCESS');
+
+            // 6. Could Improve (Random 0-2)
+            log(idx, '🔧 Selecting Could Improve (optional)...', 'INFO');
+            await scrollModal(150);
+            const improvementsPossible = ['Mobile app', 'Documentation', 'Onboarding', 'Support', 'UX', 'Performance', 'Features'];
+            const numImprovements = Math.floor(Math.random() * 3); // 0, 1, or 2
+
+            if (numImprovements > 0) {
+                const shuffledImp = improvementsPossible.sort(() => 0.5 - Math.random());
+                const selectedImp = shuffledImp.slice(0, numImprovements);
+                for (const imp of selectedImp) {
+                    await clickOptionByText(imp, true); // Partial true
+                    await sleep(200);
+                }
+                log(idx, `✅ Selected ${numImprovements} Improvements`, 'SUCCESS');
+            } else {
+                log(idx, '⏭️ Skipping Improvements (randomly chose 0)', 'INFO');
+            }
+
+            // 7. Fill Comment (from reviews.json)
+            log(idx, '💬 Filling Comment...', 'INFO');
+            await scrollModal(300);
+            let reviews = [];
+            try {
+                if (fs.existsSync('reviews.json')) reviews = JSON.parse(fs.readFileSync('reviews.json', 'utf8'));
+            } catch (e) { }
+
+            if (!reviews || reviews.length === 0) {
+                // Fallback if empty or read error
+                reviews = [
+                    "This project has great potential and I really like the user interface.",
+                    "Smooth experience so far, looking forward to future updates!",
+                    "One of the better dApps I've used recently. Good job team.",
+                    "Fast transactions and easy to understand. Recommended!",
+                    "Solid infrastructure and helpful community support."
+                ];
+            }
+
+            const comment = reviews[Math.floor(Math.random() * reviews.length)];
+
+            // Find and fill textarea
+            // Try to clear first just in case
+            const typed = await page.evaluate((val) => {
+                const ta = document.querySelector('textarea');
+                if (ta) {
+                    ta.value = '';
+                    ta.focus();
+                    return true;
+                }
+                return false;
+            }, comment);
+
+            if (typed) {
+                // Type human-like
+                await page.keyboard.type(comment, { delay: 15 });
+
+                // Dispatch events to ensure framework detects change
+                await page.evaluate(() => {
+                    const ta = document.querySelector('textarea');
+                    if (ta) {
+                        ta.dispatchEvent(new Event('input', { bubbles: true }));
+                        ta.dispatchEvent(new Event('change', { bubbles: true }));
+                        ta.blur(); // Sometimes blur triggers validation
+                    }
+                });
+
+                log(idx, '✅ Comment typed & validation triggered', 'SUCCESS');
+            } else {
+                log(idx, '⚠️ Textarea not found', 'WARN');
+            }
+            await sleep(1500);
+
+            // 8. Submit
+            log(idx, '🚀 Submitting Review...', 'INFO');
+            await scrollModal(300);
+            await sleep(1000); // Give time for button to enable
+
+            const submitted = await page.evaluate(() => {
+                const isClickable = (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+
+                // 1. Specific Text Search on Buttons
+                const btns = Array.from(document.querySelectorAll('button, div[role="button"], input[type="submit"]'));
+                let target = btns.find(b => {
+                    const txt = b.innerText ? b.innerText.toLowerCase() : (b.value || '').toLowerCase();
+                    return (txt.includes('submit') || txt.includes('post review') || txt === 'post') && isClickable(b);
+                });
+
+                // 2. Fallback: Look for the specific "Submit Review" check
+                if (!target) {
+                    target = btns.find(b => b.innerText && b.innerText.toLowerCase().includes('submit review'));
+                    // If found but disabled, try to click anyway or log it
+                    if (target && !isClickable(target)) {
+                        // It is disabled...
+                        return 'DISABLED';
+                    }
+                }
+
+                if (target) {
+                    target.click();
+                    return 'CLICKED';
+                }
+
+                return false;
+            });
+
+            if (submitted === 'CLICKED') {
+                await sleep(3000);
+                log(idx, '🎉 Review Submitted Successfully! (+300 XP)', 'SUCCESS');
+                actionsPerformed.push('review');
+            } else if (submitted === 'DISABLED') {
+                log(idx, '⚠️ Submit button found but is DISABLED (Comment too short/Validation failed?)', 'WARN');
+            } else {
+                log(idx, '❌ Submit button NOT found', 'WARN');
+            }
+
         } else {
-            log(idx, 'Five star button not found (Already reviewed?)', 'WARN');
-            return 'ALREADY_REVIEWED'; // Treat missing stars as reviewed/invalid
+            log(idx, '⚠️ "Write a Review" button not found (Already reviewed?)', 'WARN');
+            return 'ALREADY_REVIEWED';
         }
-    } catch (e) { }
+    } catch (e) {
+        log(idx, `❌ Review Error: ${e.message}`, 'ERROR');
+    }
 
     actionsPerformed.push('view');
     return actionsPerformed;
@@ -402,9 +748,18 @@ async function runAccount(account, index) {
             } else if (twitStatus === 'CLICKED') {
                 log(index, 'Twitter Button Clicked. Verifying...', 'CYAN');
 
-                // Handle Popup
+                // Handle Popup with robust cleanup
                 const newTarget = await browser.waitForTarget(target => target.opener() === page.target(), { timeout: 8000 }).catch(() => null);
-                if (newTarget) { const p = await newTarget.page(); if (p) { await sleep(4000, 6000); await p.close(); } }
+                if (newTarget) {
+                    const p = await newTarget.page();
+                    if (p) {
+                        await sleep(4000, 6000);
+                        try { await p.close(); } catch (e) { }
+                    }
+                }
+
+                // Clean up any stuck tabs from Twitter popup
+                await closeExtraTabs(browser, page, index);
 
                 await sleep(5000); // Give time for state update
 
@@ -469,6 +824,9 @@ async function runAccount(account, index) {
 
         while (loopCount < TARGET_LOOPS) {
             log(index, `Loop ${loopCount + 1}/${TARGET_LOOPS}...`, 'CYAN');
+
+            // 🧹 SMART TAB CLEANUP: Close any stuck tabs from previous iteration
+            await closeExtraTabs(browser, page, index);
 
             // APP EXPLORATION (Smart)
             // log(index, 'Finding unvisited app...', 'CYAN');
@@ -595,6 +953,35 @@ async function runAccount(account, index) {
 
         // Calculate Gained
         await smartNavigate(page, 'https://app.krain.ai/airdrop');
+        await handleCookiePopup(page);
+        await sleep(3000);
+
+        // --- FINAL CHECK: CLAIM BONUS AFTER TASKS ---
+        log(index, 'Checking for Daily Bonus after tasks...', 'INFO');
+        const isReadyFinal = await page.evaluate(() => {
+            const bodyText = document.body.innerText;
+            return bodyText.includes('Ready to claim') || bodyText.includes('Claim Bonus');
+        });
+
+        if (isReadyFinal) {
+            const claimBtn = await page.evaluateHandle(() => {
+                const btns = Array.from(document.querySelectorAll('button'));
+                // Look for strictly "Claim Bonus" or button containing "Claim Bonus" that isn't disabled
+                return btns.find(b => b.innerText.trim() === 'Claim Bonus' && !b.disabled);
+            });
+
+            if (claimBtn.asElement()) {
+                await claimBtn.click();
+                log(index, '🎉 DAILY BONUS CLAIMED (Post-Tasks)!', 'SUCCESS');
+                sessionPoints.checkIn += VALUES.checkIn;
+                await sleep(4000); // Wait for claim animation
+            } else {
+                log(index, 'Daily Bonus button not clickable.', 'WARN');
+            }
+        } else {
+            log(index, 'Daily Bonus still not ready (or already claimed).', 'INFO');
+        }
+
         // Calculate Gained (Internal Tracking)
         addedPoints = Object.values(sessionPoints).reduce((a, b) => a + b, 0);
         log(index, `Session Ended. Total Points Gained: ${addedPoints}`, 'SUCCESS');
@@ -622,7 +1009,7 @@ async function main() {
                \\ /
     `));
     console.log(chalk.bold.cyan('    ======SIPAL AIRDROP======'));
-    console.log(chalk.bold.cyan('  =====SIPAL KRAIN BOT V1.0====='));
+    console.log(chalk.bold.cyan('  =====SIPAL KRAIN BOT V2.0====='));
 
     const TARGET_HOUR = 11;
     const TARGET_MINUTE = 30;
@@ -636,7 +1023,7 @@ async function main() {
         }
 
         console.log('\n' + chalk.bold.cyan('================================================================================'));
-        console.log(chalk.bold.cyan(`                          🤖 SIPAL KRAIN BOT V1.0 🤖`));
+        console.log(chalk.bold.cyan(`                          🤖 SIPAL KRAIN BOT V2.0 🤖`));
         console.log(chalk.bold.cyan('================================================================================'));
 
         const table = new Table({
